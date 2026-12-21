@@ -107,6 +107,32 @@ playback sessions. For each TV episode being watched:
 7. `PREFETCH_APPEND_TO_QUEUE=1` (Jellyfin/Emby/Plex only, experimental) also
    appends the newly-available episodes to the player's active queue.
 
+### Multiple Sonarr instances
+
+Running separate Sonarrs (e.g. one for kids' TV, one for 4K)? Keep the first in
+`SONARR_URL` / `SONARR_API_KEY` and list the others in `SONARR_INSTANCES`:
+
+```
+SONARR_NAME=main
+SONARR_INSTANCES=[{"name":"kids","url":"http://sonarr-kids:8989","api_key":"KEY","libraries":["Kids TV"]}]
+```
+
+Each entry takes `name`, `url`, `api_key` and optionally `api_version`
+(default: same as `SONARR_API_VERSION`) and `libraries`. In `config.toml`
+use an array of tables instead (see `config.example.toml`).
+
+- **unmonitor** processes every instance on each pass (tags, delays and
+  windows are per instance); a webhook to `/trigger/sonarr` runs them all.
+  One instance failing is logged as `[name] Failed after 3 attempts` and
+  does not stop the others.
+- **prefetch** looks the playing series up across the instances: those whose
+  `libraries` include the session's library are tried first, then the rest,
+  and the first instance that has the series (matched by TVDB id) is used. If
+  a series exists in several instances, the library mapping decides which.
+  `PREFETCH_EXCLUDE_TAG` is resolved separately per instance.
+- The Sonarr API version (`v3`/`v5`) is detected per instance.
+- `DRY_RUN`, delays and the tag names are global.
+
 ## Configuration
 
 Configuration is via environment variables (see `.env.example` for a
@@ -213,7 +239,10 @@ regular environment variable.
 | `IGNORE_INCINEMAS` | `0` | Ignore cinema release dates |
 | `RADARR_REMONITOR_WINDOW_DAYS` | `30` | Only re-monitor movies released within N days (`0` = unlimited) |
 | `ENABLE_SONARR` | `1` | Enable Sonarr unmonitor |
-| `SONARR_URL` / `SONARR_API_KEY` | | Sonarr connection (shared with prefetch) |
+| `SONARR_URL` / `SONARR_API_KEY` | | Primary Sonarr connection (shared with prefetch) |
+| `SONARR_NAME` | `sonarr` | Name of the primary instance (shown in logs when several are configured) |
+| `SONARR_LIBRARIES` | *(none)* | Comma-separated media-server libraries prefetch should look in this instance for first |
+| `SONARR_INSTANCES` | *(none)* | Extra Sonarr backends, JSON list -- see [Multiple Sonarr instances](#multiple-sonarr-instances) |
 | `SONARR_API_VERSION` | `auto` | Sonarr API path version (shared with prefetch). `auto` detects `v3` vs `v5` from the connected instance's reported version (via `/api/v3/system/status`, which both still serve) and caches the result; set `v3`/`v5` explicitly to skip detection |
 | `SEASON_PACK_MODE` | `0` | Re-monitor whole seasons at once |
 | `SEASON_PACK_MODE_TAG` | `season-pack` | Tag marking series that use season-pack mode |

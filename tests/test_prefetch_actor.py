@@ -232,3 +232,99 @@ async def test_check_aired_disabled_processes_all():
 
     assert fake.episode(18)["monitored"] is True
     assert fake.episode(21)["monitored"] is True
+
+
+# ---- multiple Sonarr backends ----
+
+
+class _Named:
+    """Wrap a FakeSonarr with the name/libraries a real Client carries."""
+
+    def __init__(self, fake, name, libraries=()):
+        self._fake = fake
+        self.name = name
+        self.libraries = tuple(libraries)
+
+    def __getattr__(self, attr):
+        return getattr(self._fake, attr)
+
+
+def _two_backends():
+    main, kids = FakeSonarr(), FakeSonarr()
+    main.add_series(default_series())
+    main.add_episodes(default_episodes())
+    kids_series = default_series()
+    kids_series["id"], kids_series["tvdbId"] = 77, 272472
+    kids.add_series(kids_series)
+    kids.add_episodes([make_episode(700 + e, 77, 1, e, False) for e in range(1, 9)])
+    return main, kids
+
+
+async def test_series_is_found_on_the_second_instance():
+    main, kids = _two_backends()
+    actor = make_actor([_Named(main, "main"), _Named(kids, "kids")], 2, False)
+    np = np_default(episode=1, season=1)
+    np = NowPlaying(Series.tvdb(272472), 1, 1, np.user, "Kids TV", None)
+
+    await actor.prefetch(np)
+
+    assert main.commands == []
+    assert kids.series_state(77)["monitored"] is True
+    assert kids.commands == [{"name": "EpisodeSearch", "episodeIds": [702, 703]}]
+
+
+async def test_library_hint_tries_mapped_instance_first():
+    main, kids = _two_backends()
+    calls = []
+    for name, fake in (("main", main), ("kids", kids)):
+        orig = fake.series
+
+        async def traced(orig=orig, name=name):
+            calls.append(name)
+            return await orig()
+
+        fake.series = traced
+    actor = make_actor([_Named(main, "main"), _Named(kids, "kids", ["Kids TV"])], 2, False)
+    np = NowPlaying(Series.tvdb(272472), 1, 1, np_default().user, "Kids TV", None)
+
+    await actor.prefetch(np)
+
+    assert calls == ["kids"]
+
+
+async def test_unreachable_instance_does_not_hide_the_others():
+    main, kids = _two_backends()
+
+    async def boom():
+        raise ConnectionError("down")
+
+    main.series = boom
+    actor = make_actor([_Named(main, "main"), _Named(kids, "kids")], 2, False)
+    np = NowPlaying(Series.tvdb(272472), 1, 1, np_default().user, "Kids TV", None)
+
+    await actor.prefetch(np)
+
+    assert kids.commands == [{"name": "EpisodeSearch", "episodeIds": [702, 703]}]
+
+
+async def test_not_found_anywhere_names_the_instances():
+    main, kids = _two_backends()
+    actor = make_actor([_Named(main, "main"), _Named(kids, "kids")], 2, False)
+    np = NowPlaying(Series.tvdb(999999), 1, 1, np_default().user, None, None)
+
+    with pytest.raises(ValueError, match="any Sonarr instance \\(main, kids\\)"):
+        await actor.prefetch(np)
+
+
+async def test_exclude_tag_is_resolved_per_instance():
+    main, kids = _two_backends()
+    main.add_tag(1, "other")
+    kids.add_tag(9, "no-prefetch")
+    s = kids.series_state(77)
+    s["tags"] = [9]
+    kids.add_series(s)
+    actor = make_actor([_Named(main, "main"), _Named(kids, "kids")], 2, False, exclude_tag="no-prefetch")
+    np = NowPlaying(Series.tvdb(272472), 1, 1, np_default().user, "Kids TV", None)
+
+    assert await actor.prefetch(np) is None
+    assert kids.commands == []

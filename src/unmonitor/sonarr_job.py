@@ -23,6 +23,7 @@ import aiohttp
 
 from core.config import CONFIG
 from sonarr.client import resolve_api_version
+from core.config import SonarrInstance
 
 log = logging.getLogger("sonarr")
 AIR_FMT = "%Y-%m-%dT%H:%M:%SZ"
@@ -46,16 +47,16 @@ def _get_delay_override(tag_ids, id_to_label, title="unknown"):
     return None
 
 
-def _api(path: str) -> str:
-    return f"{CONFIG.SONARR_URL}{path}"
+def _api(inst: SonarrInstance, path: str) -> str:
+    return f"{inst.url}{path}"
 
 
-async def _v(session: aiohttp.ClientSession, path: str) -> str:
-    """Build a versioned Sonarr API path, e.g. _v(session, "/tag") ->
-    "/api/v3/tag" -- the version is auto-detected from the connected
-    instance by default (see sonarr.client.resolve_api_version), or forced
-    via SONARR_API_VERSION."""
-    version = await resolve_api_version(session)
+async def _v(session: aiohttp.ClientSession, inst: SonarrInstance, path: str) -> str:
+    """Build a versioned Sonarr API path, e.g. _v(session, inst, "/tag") ->
+    "/api/v3/tag" -- the version is auto-detected per instance by default
+    (see sonarr.client.resolve_api_version), or forced via SONARR_API_VERSION
+    / the instance's own api_version."""
+    version = await resolve_api_version(session, inst)
     return f"/api/{version}{path}"
 
 
@@ -67,13 +68,13 @@ class _DryResponse:
         return {}
 
 
-async def _req(session: aiohttp.ClientSession, method: str, path: str, **kw):
-    headers = {"X-Api-Key": CONFIG.SONARR_API_KEY}
+async def _req(session: aiohttp.ClientSession, inst: SonarrInstance, method: str, path: str, **kw):
+    headers = {"X-Api-Key": inst.api_key}
     if method.upper() in ("POST", "PUT", "PATCH", "DELETE") and CONFIG.DRY_RUN:
         payload = kw.get("json")
         log.info("[DRY] %s %s -> %s", method.upper(), path, json.dumps(payload) if payload else "(no body)")
         return _DryResponse()
-    async with session.request(method.upper(), _api(path), headers=headers, timeout=aiohttp.ClientTimeout(total=30), **kw) as resp:
+    async with session.request(method.upper(), _api(inst, path), headers=headers, timeout=aiohttp.ClientTimeout(total=30), **kw) as resp:
         data = await resp.json()
 
         class Resp:
@@ -86,32 +87,32 @@ async def _req(session: aiohttp.ClientSession, method: str, path: str, **kw):
         return Resp()
 
 
-async def _tags_map(session):
-    r = await _req(session, "GET", await _v(session, "/tag"))
+async def _tags_map(session, inst):
+    r = await _req(session, inst, "GET", await _v(session, inst, "/tag"))
     items = await r.json()
     return {int(t["id"]): t["label"] for t in items}, {t["label"].lower(): int(t["id"]) for t in items}
 
 
-async def _ensure_tag(session, label, label_to_id):
+async def _ensure_tag(session, inst, label, label_to_id):
     if label.lower() in label_to_id:
         return label_to_id[label.lower()]
     if CONFIG.DRY_RUN:
-        log.info('[DRY] POST %s -> {"label": "%s"}', await _v(session, "/tag"), label)
+        log.info('[DRY] POST %s -> {"label": "%s"}', await _v(session, inst, "/tag"), label)
         return 999999
-    r = await _req(session, "POST", await _v(session, "/tag"), json={"label": label})
+    r = await _req(session, inst, "POST", await _v(session, inst, "/tag"), json={"label": label})
     if r.ok:
-        _, rev = await _tags_map(session)
+        _, rev = await _tags_map(session, inst)
         return rev.get(label.lower())
     raise RuntimeError("Failed to ensure tag")
 
 
-async def _run_once_inner(session):
-    id_to_label, label_to_id = await _tags_map(session)
-    auto_tag_id = await _ensure_tag(session, CONFIG.AUTO_TAG_NAME, label_to_id)
+async def _run_once_inner(session, inst, prefix=""):
+    id_to_label, label_to_id = await _tags_map(session, inst)
+    auto_tag_id = await _ensure_tag(session, inst, CONFIG.AUTO_TAG_NAME, label_to_id)
 
     season_pack_tag_id = None
     if CONFIG.SEASON_PACK_MODE:
-        season_pack_tag_id = await _ensure_tag(session, CONFIG.SEASON_PACK_MODE_TAG, label_to_id)
+        season_pack_tag_id = await _ensure_tag(session, inst, CONFIG.SEASON_PACK_MODE_TAG, label_to_id)
 
     remonitor_window = (
         timedelta(days=CONFIG.SONARR_REMONITOR_WINDOW_DAYS)
@@ -119,7 +120,7 @@ async def _run_once_inner(session):
         else None
     )
 
-    series = await (await _req(session, "GET", await _v(session, "/series"))).json()
+    series = await (await _req(session, inst, "GET", await _v(session, inst, "/series"))).json()
     series_map = {s["id"]: s["title"] for s in series}
 
     series_with_auto_tag = {s["id"] for s in series if auto_tag_id in s.get("tags", [])}
@@ -169,13 +170,13 @@ async def _run_once_inner(session):
     async def _ensure_series_tagged(sid):
         if CONFIG.DRY_RUN:
             return
-        s = await (await _req(session, "GET", await _v(session, f"/series/{sid}"))).json()
+        s = await (await _req(session, inst, "GET", await _v(session, inst, f"/series/{sid}"))).json()
         if auto_tag_id not in s.get("tags", []):
             s["tags"] = s.get("tags", []) + [auto_tag_id]
-            await _req(session, "PUT", await _v(session, f"/series/{sid}"), json=s)
+            await _req(session, inst, "PUT", await _v(session, inst, f"/series/{sid}"), json=s)
 
     for sid, season, season_monitored in tracked:
-        eps = await (await _req(session, "GET", await _v(session, "/episode"), params={"seriesId": sid, "seasonNumber": season})).json()
+        eps = await (await _req(session, inst, "GET", await _v(session, inst, "/episode"), params={"seriesId": sid, "seasonNumber": season})).json()
         # Only monitored-season episodes are candidates for re-monitoring, so
         # only they matter for the tag-keep-alive scan below.
         if season_monitored:
@@ -304,14 +305,14 @@ async def _run_once_inner(session):
 
     if eps_to_unmonitor:
         if CONFIG.DRY_RUN:
-            log.info("[DRY] PUT %s -> %s", await _v(session, "/episode/monitor"), json.dumps({"episodeIds": eps_to_unmonitor, "monitored": False}))
+            log.info("[DRY] PUT %s -> %s", await _v(session, inst, "/episode/monitor"), json.dumps({"episodeIds": eps_to_unmonitor, "monitored": False}))
         else:
-            await _req(session, "PUT", await _v(session, "/episode/monitor"), json={"episodeIds": eps_to_unmonitor, "monitored": False})
+            await _req(session, inst, "PUT", await _v(session, inst, "/episode/monitor"), json={"episodeIds": eps_to_unmonitor, "monitored": False})
     if eps_to_monitor:
         if CONFIG.DRY_RUN:
-            log.info("[DRY] PUT %s -> %s", await _v(session, "/episode/monitor"), json.dumps({"episodeIds": eps_to_monitor, "monitored": True}))
+            log.info("[DRY] PUT %s -> %s", await _v(session, inst, "/episode/monitor"), json.dumps({"episodeIds": eps_to_monitor, "monitored": True}))
         else:
-            await _req(session, "PUT", await _v(session, "/episode/monitor"), json={"episodeIds": eps_to_monitor, "monitored": True})
+            await _req(session, inst, "PUT", await _v(session, inst, "/episode/monitor"), json={"episodeIds": eps_to_monitor, "monitored": True})
 
     for sid in series_to_remove_tag:
         should_keep_tag = False
@@ -340,40 +341,49 @@ async def _run_once_inner(session):
                 continue
 
         if should_keep_tag:
-            log.info("Keeping auto-tag on series (episodes still need re-monitoring): %s", series_map.get(sid, f"id:{sid}"))
+            log.info("%sKeeping auto-tag on series (episodes still need re-monitoring): %s", prefix, series_map.get(sid, f"id:{sid}"))
         else:
             if CONFIG.DRY_RUN:
                 log.info("[DRY] Removing auto-tag from series: %s", series_map.get(sid, f"id:{sid}"))
             else:
-                s = await (await _req(session, "GET", await _v(session, f"/series/{sid}"))).json()
+                s = await (await _req(session, inst, "GET", await _v(session, inst, f"/series/{sid}"))).json()
                 if auto_tag_id in s.get("tags", []):
                     s["tags"] = [t for t in s.get("tags", []) if t != auto_tag_id]
-                    await _req(session, "PUT", await _v(session, f"/series/{sid}"), json=s)
+                    await _req(session, inst, "PUT", await _v(session, inst, f"/series/{sid}"), json=s)
 
     if eps_to_monitor or eps_to_unmonitor:
         log.info(
-            "SUMMARY: Assessed %d, Managed %d, Unmonitored %d, Monitored %d",
-            assessed, len(eps_to_monitor) + len(eps_to_unmonitor), len(eps_to_unmonitor), len(eps_to_monitor),
+            "%sSUMMARY: Assessed %d, Managed %d, Unmonitored %d, Monitored %d",
+            prefix, assessed, len(eps_to_monitor) + len(eps_to_unmonitor), len(eps_to_unmonitor), len(eps_to_monitor),
         )
     else:
-        log.info("SUMMARY: Assessed %d, Managed 0, Unmonitored 0, Monitored 0", assessed)
+        log.info("%sSUMMARY: Assessed %d, Managed 0, Unmonitored 0, Monitored 0", prefix, assessed)
 
 
 async def run_once(session: aiohttp.ClientSession):
-    log.info("Sonarr app starting…")
-    if not (CONFIG.ENABLE_SONARR and CONFIG.SONARR_URL and CONFIG.SONARR_API_KEY):
+    if not CONFIG.ENABLE_SONARR:
+        return
+    try:
+        instances = CONFIG.sonarr_instances()
+    except ValueError as e:
+        log.error("Invalid Sonarr configuration: %s", e)
         return
 
-    for attempt in range(1, 4):
-        try:
-            await _run_once_inner(session)
-            return
-        except Exception as e:
-            if attempt < 3:
-                log.warning("Attempt %d/3 failed: %s", attempt, e)
-                await asyncio.sleep(5)
-            else:
-                log.error("Failed after 3 attempts: %s", e)
+    # Each backend is handled independently: one being down or misbehaving
+    # must not stop the others from being processed.
+    for inst in instances:
+        prefix = f"[{inst.name}] " if len(instances) > 1 else ""
+        log.info("%sSonarr app starting…", prefix)
+        for attempt in range(1, 4):
+            try:
+                await _run_once_inner(session, inst, prefix)
+                break
+            except Exception as e:
+                if attempt < 3:
+                    log.warning("%sAttempt %d/3 failed: %s", prefix, attempt, e)
+                    await asyncio.sleep(5)
+                else:
+                    log.error("%sFailed after 3 attempts: %s", prefix, e)
 
 
 async def run_job(session: aiohttp.ClientSession):

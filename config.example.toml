@@ -39,6 +39,13 @@ ENABLE_SONARR = true
 SONARR_URL = "http://localhost:8989"
 SONARR_API_KEY = "YOUR_KEY"
 SONARR_REMONITOR_WINDOW_DAYS = 14
+# Additional Sonarr backends; the one above stays the primary.
+# SONARR_NAME = "main"
+# [[unmonitor.sonarr.SONARR_INSTANCES]]
+# name = "kids"
+# url = "http://localhost:8990"
+# api_key = "YOUR_KEY"
+# libraries = ["Kids TV"]
 SEASON_PACK_MODE = false
 SEASON_PACK_MODE_TAG = "season-pack"
 

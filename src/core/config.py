@@ -1,4 +1,6 @@
+import json
 import os
+from dataclasses import dataclass
 
 
 def env_bool(name: str, default: str = "0") -> bool:
@@ -15,6 +17,49 @@ def env_int(name: str, default: str = "0") -> int:
 def env_list(name: str, default: str = "") -> list:
     raw = os.environ.get(name, default)
     return [v.strip() for v in raw.split(",") if v.strip()]
+
+
+@dataclass(frozen=True)
+class SonarrInstance:
+    """One Sonarr backend. `libraries` is a routing hint for prefetch: a
+    playback session from one of these media-server libraries looks in this
+    instance first (it still falls back to the others)."""
+
+    name: str
+    url: str
+    api_key: str
+    api_version: str = "auto"
+    libraries: tuple = ()
+
+
+def parse_sonarr_instances(raw: str, default_api_version: str = "auto") -> list:
+    """Parse SONARR_INSTANCES: a JSON list of objects with keys `name`, `url`,
+    `api_key` and optionally `api_version` and `libraries` (list of strings)."""
+    raw = (raw or "").strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        raise ValueError(f"SONARR_INSTANCES is not valid JSON: {e}") from e
+    if not isinstance(data, list):
+        raise ValueError("SONARR_INSTANCES must be a JSON list of objects")
+    out = []
+    for i, item in enumerate(data, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"SONARR_INSTANCES entry {i} must be an object")
+        name = str(item.get("name") or "").strip()
+        url = str(item.get("url") or "").strip().rstrip("/")
+        key = str(item.get("api_key") or "").strip()
+        if not (name and url and key):
+            raise ValueError(f"SONARR_INSTANCES entry {i} needs non-empty name, url and api_key")
+        libs = item.get("libraries") or []
+        if isinstance(libs, str):
+            libs = [v.strip() for v in libs.split(",") if v.strip()]
+        out.append(
+            SonarrInstance(name, url, key, str(item.get("api_version") or default_api_version), tuple(libs))
+        )
+    return out
 
 
 class Config:
@@ -46,6 +91,14 @@ class Config:
     # connected instance's own reported version (see sonarr.client); set
     # this explicitly to "v3" or "v5" to skip detection entirely.
     SONARR_API_VERSION = os.environ.get("SONARR_API_VERSION", "auto")
+    # Name / prefetch-routing libraries of the primary instance above (only
+    # relevant when more than one Sonarr is configured).
+    SONARR_NAME = os.environ.get("SONARR_NAME", "sonarr")
+    SONARR_LIBRARIES = env_list("SONARR_LIBRARIES")
+    # Additional Sonarr backends (e.g. a separate kids / 4K / anime instance),
+    # as a JSON list: [{"name": "kids", "url": "http://...", "api_key": "...",
+    # "libraries": ["Kids TV"]}]. Used in addition to SONARR_URL above.
+    SONARR_INSTANCES = os.environ.get("SONARR_INSTANCES", "")
     SEASON_PACK_MODE = env_bool("SEASON_PACK_MODE", "0")
     SEASON_PACK_MODE_TAG = os.environ.get("SEASON_PACK_MODE_TAG", "season-pack")
     SONARR_REMONITOR_WINDOW_DAYS = env_int("SONARR_REMONITOR_WINDOW_DAYS", "14")
@@ -68,6 +121,28 @@ class Config:
     PREFETCH_CHECK_AIRED = env_bool("PREFETCH_CHECK_AIRED", "0")
     PREFETCH_CONNECTION_RETRIES = env_int("PREFETCH_CONNECTION_RETRIES", "6")
     PREFETCH_EXCLUDE_TAG = os.environ.get("PREFETCH_EXCLUDE_TAG", "") or None
+
+    def sonarr_instances(self) -> list:
+        """All configured Sonarr backends: the primary SONARR_URL one (if
+        set) followed by those in SONARR_INSTANCES. Raises ValueError on a
+        malformed or duplicate-named configuration."""
+        instances = []
+        if self.SONARR_URL and self.SONARR_API_KEY:
+            instances.append(
+                SonarrInstance(
+                    self.SONARR_NAME or "sonarr",
+                    self.SONARR_URL,
+                    self.SONARR_API_KEY,
+                    self.SONARR_API_VERSION,
+                    tuple(self.SONARR_LIBRARIES),
+                )
+            )
+        instances.extend(parse_sonarr_instances(self.SONARR_INSTANCES, self.SONARR_API_VERSION))
+        names = [i.name.lower() for i in instances]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            raise ValueError(f"duplicate Sonarr instance name(s): {', '.join(dupes)}")
+        return instances
 
     def __getitem__(self, key):
         return getattr(self, key)

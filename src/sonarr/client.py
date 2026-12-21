@@ -11,11 +11,13 @@ from typing import Optional
 
 import aiohttp
 
-from core.config import CONFIG
+from core.config import CONFIG, SonarrInstance
 
 log = logging.getLogger("sonarr")
 
-_cached_api_version: Optional[str] = None
+# Detected API version per Sonarr base URL -- each backend is detected on its
+# own, since a v3 and a v5 instance can run side by side.
+_cached_api_versions: dict = {}
 
 
 async def detect_api_version(session: aiohttp.ClientSession, base_url: str, api_key: str) -> str:
@@ -32,22 +34,27 @@ async def detect_api_version(session: aiohttp.ClientSession, base_url: str, api_
     return "v5" if major >= 5 else "v3"
 
 
-async def resolve_api_version(session: aiohttp.ClientSession) -> str:
-    """CONFIG.SONARR_API_VERSION == "auto" (the default) is resolved once per
-    process via `detect_api_version` and cached here, shared by unmonitor
-    and prefetch since both talk to the same Sonarr instance. An explicit
-    SONARR_API_VERSION always wins and skips detection entirely. A failed
-    detection is never cached, so the next call -- the next scheduled
-    unmonitor pass, or prefetch's own startup connection retries -- tries
+async def resolve_api_version(
+    session: aiohttp.ClientSession, instance: Optional[SonarrInstance] = None
+) -> str:
+    """An instance's api_version of "auto" (the default; for the primary
+    instance, CONFIG.SONARR_API_VERSION) is resolved once per process per
+    URL via `detect_api_version` and cached. An explicit "v3"/"v5" always
+    wins and skips detection. With no `instance`, the primary SONARR_URL one
+    is used. A failed detection is never cached, so the next call -- the
+    next scheduled unmonitor pass, or the next prefetch lookup -- tries
     again instead of getting stuck on a guess."""
-    global _cached_api_version
-    if CONFIG.SONARR_API_VERSION != "auto":
-        return CONFIG.SONARR_API_VERSION
-    if _cached_api_version is not None:
-        return _cached_api_version
-    version = await detect_api_version(session, CONFIG.SONARR_URL, CONFIG.SONARR_API_KEY)
-    log.info("Detected Sonarr API version: %s", version)
-    _cached_api_version = version
+    if instance is None:
+        instance = SonarrInstance("sonarr", CONFIG.SONARR_URL, CONFIG.SONARR_API_KEY, CONFIG.SONARR_API_VERSION)
+    if instance.api_version != "auto":
+        return instance.api_version
+    key = instance.url.rstrip("/")
+    cached = _cached_api_versions.get(key)
+    if cached is not None:
+        return cached
+    version = await detect_api_version(session, instance.url, instance.api_key)
+    log.info("Detected Sonarr API version for %s: %s", instance.name, version)
+    _cached_api_versions[key] = version
     return version
 
 
@@ -152,7 +159,17 @@ def episode_window(season_start: int, episode_start: int, num: int, episodes: li
 
 
 class Client:
-    def __init__(self, base_url: str, api_key: str, session: aiohttp.ClientSession, api_version: str = "v3"):
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        session: aiohttp.ClientSession,
+        api_version: str = "v3",
+        name: str = "sonarr",
+        libraries: tuple = (),
+    ):
+        self.name = name
+        self.libraries = tuple(libraries)
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.session = session
@@ -166,7 +183,8 @@ class Client:
 
     async def probe(self) -> None:
         if self.api_version == "auto":
-            self.api_version = await resolve_api_version(self.session)
+            instance = SonarrInstance(self.name, self.base_url, self.api_key, "auto")
+            self.api_version = await resolve_api_version(self.session, instance)
             return
         async with self.session.get(
             f"{self.base_url}/api", headers=self._headers()
@@ -174,6 +192,9 @@ class Client:
             resp.raise_for_status()
 
     async def series(self) -> list:
+        if self.api_version == "auto":
+            # Startup probe failed (instance was down); resolve lazily now.
+            await self.probe()
         async with self.session.get(self._url("series"), headers=self._headers()) as resp:
             resp.raise_for_status()
             data = await resp.json()

@@ -218,3 +218,14 @@ def test_logs_dir_none_when_config_dir_unset(monkeypatch):
 def test_logs_dir_joins_config_dir(monkeypatch):
     monkeypatch.setenv("BUFFARR_CONFIG_DIR", "/config")
     assert logs_dir() == os.path.join("/config", "logs")
+
+
+def test_array_of_tables_becomes_json_for_sonarr_instances():
+    import json
+
+    from core.config_file import _flatten, _to_env_str
+
+    flat = _flatten(
+        {"unmonitor": {"sonarr": {"SONARR_INSTANCES": [{"name": "kids", "url": "http://b", "api_key": "k"}]}}}
+    )
+    assert json.loads(_to_env_str(flat["SONARR_INSTANCES"])) == [{"name": "kids", "url": "http://b", "api_key": "k"}]

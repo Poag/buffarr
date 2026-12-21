@@ -38,6 +38,7 @@ class-definition time. A real environment variable that is already set
 always wins over a value from the file.
 """
 
+import json
 import os
 import sys
 import tomllib
@@ -85,6 +86,9 @@ def _flatten(data: dict) -> dict:
 def _to_env_str(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, (list, tuple)) and any(isinstance(v, dict) for v in value):
+        # e.g. [[SONARR_INSTANCES]] array-of-tables -> the JSON the setting expects
+        return json.dumps(value)
     if isinstance(value, (list, tuple)):
         return ",".join(str(v) for v in value)
     return str(value)

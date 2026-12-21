@@ -316,3 +316,31 @@ async def test_sonarr_api_version_is_overridable(cfg, caplog, monkeypatch):
                 await sonarr_job.run_once(session)
 
     assert any("Assessed 0" in r.message for r in caplog.records)
+
+
+async def test_every_sonarr_instance_is_processed_and_one_failure_is_isolated(cfg, monkeypatch, caplog):
+    monkeypatch.setattr(sonarr_job.asyncio, "sleep", lambda *_: _noop())
+    monkeypatch.setattr(
+        CONFIG,
+        "SONARR_INSTANCES",
+        '[{"name":"kids","url":"http://kids","api_key":"k2","api_version":"v3"},'
+        '{"name":"broken","url":"http://broken","api_key":"k3","api_version":"v3"}]',
+    )
+    with aioresponses() as m:
+        for host in ("sonarr", "kids"):
+            m.get(f"http://{host}/api/v3/tag", payload=[{"id": 1, "label": "auto-unmonitored"}], repeat=True)
+            m.get(f"http://{host}/api/v3/series", payload=[], repeat=True)
+        m.get("http://broken/api/v3/tag", status=500, repeat=True)
+
+        async with aiohttp.ClientSession() as session:
+            with caplog.at_level("INFO", logger="sonarr"):
+                await sonarr_job.run_once(session)
+
+    msgs = [r.message for r in caplog.records]
+    assert "[sonarr] SUMMARY: Assessed 0, Managed 0, Unmonitored 0, Monitored 0" in msgs
+    assert "[kids] SUMMARY: Assessed 0, Managed 0, Unmonitored 0, Monitored 0" in msgs
+    assert any(x.startswith("[broken] Failed after 3 attempts") for x in msgs)
+
+
+async def _noop():
+    return None

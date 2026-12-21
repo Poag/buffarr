@@ -60,7 +60,7 @@ def _find_series(series_list: list, query: Series) -> Optional[dict]:
 class Actor:
     def __init__(
         self,
-        sonarr: sonarr_client.Client,
+        sonarr,
         prefetch_num: int,
         request_seasons: bool,
         exclude_tag_label: Optional[str],
@@ -69,11 +69,15 @@ class Actor:
         has_pending: HasPendingFlag,
         pending_ttl: float,
     ):
-        self.sonarr = sonarr
+        # One Sonarr client, or a list of them for multiple backends. Each
+        # client may carry `name` and `libraries` (see sonarr.client.Client).
+        self.clients = list(sonarr) if isinstance(sonarr, (list, tuple)) else [sonarr]
         self.seen = Seen()
         self.prefetch_num = prefetch_num
         self.request_seasons = request_seasons
-        self.exclude_tag = {"label": exclude_tag_label, "id": None} if exclude_tag_label else None
+        self.exclude_tag_label = exclude_tag_label
+        # Tag ids differ per Sonarr instance, so each client resolves its own.
+        self._exclude_tags: dict = {}
         self.check_aired = check_aired
         self.queue = queue
         self.pending: dict = {}
@@ -109,12 +113,16 @@ class Actor:
             log.debug("skip previously processed item: %s", np)
             return None
 
-        series = await self._find_series(np)
-        log.info("title=%s now_playing=%s", series.get("title", "?"), np)
+        sonarr, series = await self._find_series(np)
+        if len(self.clients) > 1:
+            log.info("title=%s sonarr=%s now_playing=%s", series.get("title", "?"), _client_name(sonarr), np)
+        else:
+            log.info("title=%s now_playing=%s", series.get("title", "?"), np)
 
-        if self.exclude_tag is not None:
-            await self.sonarr.update_tag(self.exclude_tag)
-            tag_id = self.exclude_tag.get("id")
+        if self.exclude_tag_label:
+            exclude_tag = self._exclude_tags.setdefault(id(sonarr), {"label": self.exclude_tag_label, "id": None})
+            await sonarr.update_tag(exclude_tag)
+            tag_id = exclude_tag.get("id")
             if tag_id is not None and tag_id in (series.get("tags") or []):
                 log.info("excluded via tag")
                 return None
@@ -123,14 +131,14 @@ class Actor:
         if np.season == 0:
             return None
 
-        episodes = await self.sonarr.episode_range(series, np.season, np.episode, self.prefetch_num)
+        episodes = await sonarr.episode_range(series, np.season, np.episode, self.prefetch_num)
 
         if len(episodes) < self.prefetch_num:
             log.info("Not as many episodes announced, monitor new items instead")
-            await self.sonarr.monitor_unannounced_episodes(series, self.check_aired)
+            await sonarr.monitor_unannounced_episodes(series, self.check_aired)
         elif not series.get("monitored"):
             series["monitored"] = True
-            await self.sonarr.put_series(series)
+            await sonarr.put_series(series)
 
         missing_episodes = [e for e in episodes if not e.get("hasFile")]
         if self.check_aired:
@@ -151,7 +159,7 @@ class Actor:
             error = False
             for season_num in sorted(seasons_to_search):
                 try:
-                    await self.sonarr.search_season(series, season_num, self.check_aired)
+                    await sonarr.search_season(series, season_num, self.check_aired)
                 except Exception as err:
                     log.error("skip searching for season %s: %s", season_num, err)
                     error = True
@@ -163,8 +171,8 @@ class Actor:
         if episodes_to_search:
             for e in episodes_to_search:
                 e["monitored"] = True
-            await self.sonarr.update_episode_monitoring(episodes_to_search)
-            await self.sonarr.search_episodes(episodes_to_search)
+            await sonarr.update_episode_monitoring(episodes_to_search)
+            await sonarr.search_episodes(episodes_to_search)
 
         return pairs
 
@@ -209,9 +217,34 @@ class Actor:
     def _publish_has_pending(self) -> None:
         self.has_pending.set_value(bool(self.pending))
 
-    async def _find_series(self, np: NowPlaying) -> dict:
-        series_list = await self.sonarr.series()
-        series = _find_series(series_list, np.series)
-        if series is None:
-            raise ValueError("series not found in Sonarr")
-        return series
+    def _candidates(self, np: NowPlaying) -> list:
+        """Clients to search, library-matched ones first. `libraries` is only
+        a hint: a series is still found in any instance if the session's
+        library isn't mapped (or maps somewhere it isn't present)."""
+        lib = (np.library or "").lower()
+        preferred = [c for c in self.clients if lib and lib in {l.lower() for l in getattr(c, "libraries", ())}]
+        return preferred + [c for c in self.clients if c not in preferred]
+
+    async def _find_series(self, np: NowPlaying):
+        """Returns (client, series) for the first Sonarr instance that has the
+        series. One instance being unreachable doesn't hide the others."""
+        errors = []
+        for client in self._candidates(np):
+            try:
+                series = _find_series(await client.series(), np.series)
+            except Exception as e:
+                log.warning("Sonarr %s: could not list series: %s", _client_name(client), e)
+                errors.append(f"{_client_name(client)}: {e}")
+                continue
+            if series is not None:
+                return client, series
+        if errors:
+            raise RuntimeError("series not found; some Sonarr instances failed: " + "; ".join(errors))
+        if len(self.clients) > 1:
+            names = ", ".join(_client_name(c) for c in self.clients)
+            raise ValueError(f"series not found in any Sonarr instance ({names})")
+        raise ValueError("series not found in Sonarr")
+
+
+def _client_name(client) -> str:
+    return getattr(client, "name", "sonarr")

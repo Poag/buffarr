@@ -28,10 +28,17 @@ async def _report_connection(session: aiohttp.ClientSession, name: str, base_url
 
 
 async def _report_unmonitor_connections(session: aiohttp.ClientSession) -> None:
-    # prefetch_service reports its own Sonarr connection when enabled; avoid
-    # a duplicate probe here in that case.
-    if CONFIG.ENABLE_SONARR and CONFIG.SONARR_URL and CONFIG.SONARR_API_KEY and not CONFIG.ENABLE_PREFETCH:
-        await _report_connection(session, "Sonarr", CONFIG.SONARR_URL, CONFIG.SONARR_API_KEY)
+    # prefetch_service reports its own Sonarr connections when enabled; avoid
+    # duplicate probes here in that case.
+    if CONFIG.ENABLE_SONARR and not CONFIG.ENABLE_PREFETCH:
+        try:
+            instances = CONFIG.sonarr_instances()
+        except ValueError as e:
+            log.error("Invalid Sonarr configuration: %s", e)
+            instances = []
+        for inst in instances:
+            name = "Sonarr" if len(instances) == 1 else f"Sonarr [{inst.name}]"
+            await _report_connection(session, name, inst.url, inst.api_key)
     if CONFIG.ENABLE_RADARR and CONFIG.RADARR_URL and CONFIG.RADARR_API_KEY:
         await _report_connection(session, "Radarr", CONFIG.RADARR_URL, CONFIG.RADARR_API_KEY)
 

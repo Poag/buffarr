@@ -42,18 +42,39 @@ async def run(session: aiohttp.ClientSession) -> None:
     if not CONFIG.ENABLE_PREFETCH:
         return
 
-    if not (CONFIG.SONARR_URL and CONFIG.SONARR_API_KEY):
-        log.error("ENABLE_PREFETCH is set but SONARR_URL/SONARR_API_KEY are missing")
+    try:
+        instances = CONFIG.sonarr_instances()
+    except ValueError as e:
+        log.error("Invalid Sonarr configuration: %s", e)
+        return
+    if not instances:
+        log.error("ENABLE_PREFETCH is set but SONARR_URL/SONARR_API_KEY (or SONARR_INSTANCES) are missing")
         return
     if not (CONFIG.MEDIA_SERVER_URL and CONFIG.MEDIA_SERVER_API_KEY):
         log.error("ENABLE_PREFETCH is set but MEDIA_SERVER_URL/MEDIA_SERVER_API_KEY are missing")
         return
 
-    sonarr = SonarrClient(CONFIG.SONARR_URL, CONFIG.SONARR_API_KEY, session, CONFIG.SONARR_API_VERSION)
     from core.retry import retry
 
-    await retry(CONFIG.PREFETCH_CONNECTION_RETRIES, sonarr.probe)
-    log.info("Connected to Sonarr at %s", CONFIG.SONARR_URL)
+    clients = []
+    connected = 0
+    last_error = None
+    for inst in instances:
+        client = SonarrClient(
+            inst.url, inst.api_key, session, inst.api_version, name=inst.name, libraries=inst.libraries
+        )
+        try:
+            await retry(CONFIG.PREFETCH_CONNECTION_RETRIES, client.probe)
+            connected += 1
+            log.info("Connected to Sonarr%s at %s", f" [{inst.name}]" if len(instances) > 1 else "", inst.url)
+        except Exception as e:
+            # Keep the client anyway: it re-probes lazily on first use, so a
+            # backend that is down at startup recovers without a restart.
+            last_error = e
+            log.error("Could not reach Sonarr [%s] at %s: %s (will retry on use)", inst.name, inst.url, e)
+        clients.append(client)
+    if not connected:
+        raise last_error
 
     media_client, queue = _build_media_client(session)
     await media_client.probe_with_retry(CONFIG.PREFETCH_CONNECTION_RETRIES)
@@ -64,7 +85,7 @@ async def run(session: aiohttp.ClientSession) -> None:
     pending_ttl = CONFIG.PREFETCH_INTERVAL * 2 + 60
 
     actor = Actor(
-        sonarr=sonarr,
+        sonarr=clients,
         prefetch_num=CONFIG.PREFETCH_NUM,
         request_seasons=CONFIG.PREFETCH_REQUEST_SEASONS,
         exclude_tag_label=CONFIG.PREFETCH_EXCLUDE_TAG,

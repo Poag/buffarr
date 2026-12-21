@@ -9,7 +9,7 @@ from sonarr.client import detect_api_version, resolve_api_version
 
 @pytest.fixture(autouse=True)
 def _reset_cache(monkeypatch):
-    monkeypatch.setattr(sonarr_client_module, "_cached_api_version", None)
+    monkeypatch.setattr(sonarr_client_module, "_cached_api_versions", {})
 
 
 async def test_detect_api_version_v3_for_pre_v5_sonarr():
@@ -70,3 +70,17 @@ async def test_resolve_api_version_does_not_cache_failure(monkeypatch):
             m.get("http://sonarr/api/v3/system/status", payload={"version": "3.0.1.4"})
             version = await resolve_api_version(session)
     assert version == "v3"
+
+
+async def test_api_version_is_detected_per_instance():
+    from core.config import SonarrInstance
+
+    old = SonarrInstance("old", "http://old", "k")
+    new = SonarrInstance("new", "http://new", "k")
+    with aioresponses() as m:
+        m.get("http://old/api/v3/system/status", payload={"version": "4.0.1.1"})
+        m.get("http://new/api/v3/system/status", payload={"version": "5.0.0.1"})
+        async with aiohttp.ClientSession() as session:
+            assert await resolve_api_version(session, old) == "v3"
+            assert await resolve_api_version(session, new) == "v5"
+            assert await resolve_api_version(session, old) == "v3"

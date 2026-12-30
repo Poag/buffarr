@@ -35,7 +35,9 @@ jobs:
   schedule-gate:
     # Only the schedule trigger needs gating; push/PR/manual runs always proceed.
     if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    # Set the repository variable BUILD_RUNNER to a self-hosted runner's label
+    # to use it. Pull requests always stay on GitHub's runners.
+    runs-on: ${{ (github.event_name != 'pull_request' && vars.BUILD_RUNNER) || 'ubuntu-latest' }}
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
     steps:
@@ -53,7 +55,9 @@ jobs:
     needs: [schedule-gate]
     if: always() && (github.event_name != 'schedule' || needs.schedule-gate.outputs.should_run == 'true')
 
-    runs-on: ubuntu-latest
+    # Set the repository variable BUILD_RUNNER to a self-hosted runner's label
+    # to use it. Pull requests always stay on GitHub's runners.
+    runs-on: ${{ (github.event_name != 'pull_request' && vars.BUILD_RUNNER) || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write

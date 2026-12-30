@@ -64,3 +64,12 @@ PREFETCH_APPEND_TO_QUEUE = false
 PREFETCH_CHECK_AIRED = false
 PREFETCH_CONNECTION_RETRIES = 6
 # PREFETCH_EXCLUDE_TAG = "no-prefetch"
+
+[import_monitor]
+# Import-blocked usenet downloads in every configured Sonarr and Radarr;
+# torrents are never touched.
+ENABLE_IMPORT_MONITOR = false
+IMPORT_MONITOR_INTERVAL = 300
+IMPORT_BLOCKED_GRACE_MINUTES = 15
+IMPORT_BLOCKED_SEARCH_COOLDOWN_MINUTES = 360
+IMPORT_BLOCKED_MAX_REPLACEMENTS = 3

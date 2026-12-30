@@ -107,6 +107,28 @@ playback sessions. For each TV episode being watched:
 7. `PREFETCH_APPEND_TO_QUEUE=1` (Jellyfin/Emby/Plex only, experimental) also
    appends the newly-available episodes to the player's active queue.
 
+### import monitor
+
+Off by default (`ENABLE_IMPORT_MONITOR=1` turns it on) and **usenet only** --
+torrents are never touched. Every `IMPORT_MONITOR_INTERVAL` seconds it looks
+for Sonarr (every instance) and Radarr queue items stuck in *import blocked*.
+It covers whichever of them have a URL and API key, regardless of
+`ENABLE_SONARR` / `ENABLE_RADARR` (those switch unmonitor only). After an item has been
+blocked for `IMPORT_BLOCKED_GRACE_MINUTES`, it runs an interactive search:
+
+1. A usenet release with a higher custom format score (and no lower quality)
+   is grabbed, and the blocked download is removed and blocklisted.
+2. Otherwise, if the movie, or every episode in the download, already has a file, the blocked
+   download is removed and blocklisted.
+3. Otherwise it is left alone and searched again after
+   `IMPORT_BLOCKED_SEARCH_COOLDOWN_MINUTES`.
+
+Downloads the app didn't grab itself, and series or movies tagged
+`IGNORE_TAG_NAME`, are skipped. A season pack is only replaced by a release
+covering all its episodes. A block that isn't the release's fault (e.g. a series title mismatch
+you could import by hand) is treated the same way. `DRY_RUN=1` (the default)
+searches and logs without grabbing or removing anything.
+
 ### Multiple Sonarr instances
 
 Running separate Sonarrs (e.g. one for kids' TV, one for 4K)? Keep the first in
@@ -221,7 +243,7 @@ regular environment variable.
 |---|---|---|
 | `TZ` | `UTC` | Timezone for date calculations |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
-| `DRY_RUN` | `1` | unmonitor: `1` = log only, `0` = apply changes |
+| `DRY_RUN` | `1` | unmonitor and import monitor: `1` = log only, `0` = apply changes |
 | `WEBHOOK_PORT` | `5099` | Webhook + health-check server port |
 
 ### unmonitor
@@ -267,6 +289,16 @@ Per-item overrides: tag a series/movie with `delayby_<N>` (e.g.
 | `PREFETCH_CHECK_AIRED` | `0` | Skip episodes that haven't aired yet |
 | `PREFETCH_CONNECTION_RETRIES` | `6` | Retries when initially connecting to Sonarr/media server |
 | `PREFETCH_EXCLUDE_TAG` | *(none)* | Sonarr tag that excludes a series from prefetching |
+
+### import monitor
+
+| Variable | Default | Description |
+|---|---|---|
+| `ENABLE_IMPORT_MONITOR` | `0` | Enable the import-blocked monitor (usenet only) |
+| `IMPORT_MONITOR_INTERVAL` | `300` | Seconds between queue checks (minimum 30) |
+| `IMPORT_BLOCKED_GRACE_MINUTES` | `15` | How long a download must stay blocked before acting |
+| `IMPORT_BLOCKED_SEARCH_COOLDOWN_MINUTES` | `360` | Wait before searching again for one left in place |
+| `IMPORT_BLOCKED_MAX_REPLACEMENTS` | `3` | Replacements per episode or movie before no more are searched for |
 
 #### API keys
 

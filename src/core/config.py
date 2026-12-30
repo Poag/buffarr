@@ -122,6 +122,13 @@ class Config:
     PREFETCH_CONNECTION_RETRIES = env_int("PREFETCH_CONNECTION_RETRIES", "6")
     PREFETCH_EXCLUDE_TAG = os.environ.get("PREFETCH_EXCLUDE_TAG", "") or None
 
+    # ---- import monitor: replace or remove import-blocked usenet downloads ----
+    ENABLE_IMPORT_MONITOR = env_bool("ENABLE_IMPORT_MONITOR", "0")
+    IMPORT_MONITOR_INTERVAL = env_int("IMPORT_MONITOR_INTERVAL", "300")
+    IMPORT_BLOCKED_GRACE_MINUTES = env_int("IMPORT_BLOCKED_GRACE_MINUTES", "15")
+    IMPORT_BLOCKED_SEARCH_COOLDOWN_MINUTES = env_int("IMPORT_BLOCKED_SEARCH_COOLDOWN_MINUTES", "360")
+    IMPORT_BLOCKED_MAX_REPLACEMENTS = env_int("IMPORT_BLOCKED_MAX_REPLACEMENTS", "3")
+
     def sonarr_instances(self) -> list:
         """All configured Sonarr backends: the primary SONARR_URL one (if
         set) followed by those in SONARR_INSTANCES. Raises ValueError on a

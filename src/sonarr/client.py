@@ -11,6 +11,7 @@ from typing import Optional
 
 import aiohttp
 
+from common.arr import ArrClient
 from core.config import CONFIG, SonarrInstance
 
 log = logging.getLogger("sonarr")
@@ -158,7 +159,10 @@ def episode_window(season_start: int, episode_start: int, num: int, episodes: li
     return result[:num]
 
 
-class Client:
+class Client(ArrClient):
+    MEDIA_KEY = "seriesId"
+    UNIT_KEY = "episodeId"
+
     def __init__(
         self,
         base_url: str,
@@ -209,11 +213,6 @@ class Client:
     async def put_series(self, series: dict) -> dict:
         url = self._url("series", str(series["id"]))
         async with self.session.put(url, headers=self._headers(), json=series) as resp:
-            resp.raise_for_status()
-            return await resp.json()
-
-    async def tags(self) -> list:
-        async with self.session.get(self._url("tag"), headers=self._headers()) as resp:
             resp.raise_for_status()
             return await resp.json()
 
@@ -318,6 +317,33 @@ class Client:
 
         cmd = {"name": "SeasonSearch", "seriesId": series["id"], "seasonNumber": season_num}
         return await self.command(cmd)
+
+    # -- import monitor --
+
+    async def media(self, series_id: int) -> dict:
+        return await self._get(f"series/{series_id}")
+
+    def has_file(self, item: dict, series: dict) -> bool:
+        return bool(item.get("episodeHasFile"))
+
+    async def search(self, items: list) -> list:
+        """Interactive search for the episodes of one download: a single
+        episode, or its season. Downloads spanning seasons aren't searched."""
+        if len(items) == 1:
+            return await self._get("release", {"episodeId": items[0]["episodeId"]})
+        seasons = {i.get("seasonNumber") for i in items}
+        if len(seasons) != 1:
+            return []
+        params = {"seriesId": items[0]["seriesId"], "seasonNumber": seasons.pop()}
+        return await self._get("release", params)
+
+    def covers(self, release: dict, series_id: int, episode_ids: set) -> bool:
+        if release.get("mappedSeriesId") != series_id:
+            return False
+        covered = {e.get("id") for e in release.get("mappedEpisodeInfo") or []}
+        # A single episode is never swapped for a pack; a pack is only swapped
+        # for something covering all of it.
+        return covered == episode_ids if len(episode_ids) == 1 else episode_ids <= covered
 
     async def command(self, cmd: dict) -> dict:
         url = self._url("command")

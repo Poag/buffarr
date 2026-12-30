@@ -4,6 +4,7 @@ import logging
 import aiohttp
 
 from core.config import CONFIG
+from import_monitor import job as import_monitor
 from services import prefetch_service, scheduler, webhook
 from services.job_queue import JobQueue
 from services.scheduler import get_enabled_apps
@@ -50,6 +51,8 @@ async def async_main() -> None:
     log.info("unmonitor apps enabled: %s", enabled_apps or "none")
     log.info("prefetch enabled: %s", CONFIG.ENABLE_PREFETCH)
 
+    log.info("import monitor enabled: %s", CONFIG.ENABLE_IMPORT_MONITOR)
+
     async with aiohttp.ClientSession() as session:
         await _report_unmonitor_connections(session)
 
@@ -63,5 +66,8 @@ async def async_main() -> None:
 
         if CONFIG.ENABLE_PREFETCH:
             tasks.append(asyncio.create_task(prefetch_service.run(session), name="prefetch"))
+
+        if CONFIG.ENABLE_IMPORT_MONITOR:
+            tasks.append(asyncio.create_task(import_monitor.run(session), name="import_monitor"))
 
         await asyncio.gather(*tasks)
